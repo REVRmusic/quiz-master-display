@@ -3,17 +3,20 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
 )
 
 type LocalHub struct {
-	mu      sync.Mutex
-	clients map[*websocket.Conn]bool
-	engine  *DmxEngine
+	mu           sync.Mutex
+	clients      map[*websocket.Conn]bool
+	engine       *DmxEngine
+	onSetSession func(sessionID string, source string)
 }
 
 var upgrader = websocket.Upgrader{
@@ -22,10 +25,11 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
-func NewLocalHub(engine *DmxEngine) *LocalHub {
+func NewLocalHub(engine *DmxEngine, onSetSession func(sessionID string, source string)) *LocalHub {
 	return &LocalHub{
-		clients: make(map[*websocket.Conn]bool),
-		engine:  engine,
+		clients:      make(map[*websocket.Conn]bool),
+		engine:       engine,
+		onSetSession: onSetSession,
 	}
 }
 
@@ -80,16 +84,21 @@ func (h *LocalHub) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var cmd struct {
-			Type  string     `json:"type"`
-			Key   string     `json:"key"`
-			Label string     `json:"label"`
-			State *QuizState `json:"state"`
+			Type      string     `json:"type"`
+			SessionID string     `json:"sessionId"`
+			Key       string     `json:"key"`
+			Label     string     `json:"label"`
+			State     *QuizState `json:"state"`
 		}
 		if err := json.Unmarshal(msgBytes, &cmd); err != nil {
 			continue
 		}
 
 		switch cmd.Type {
+		case "SET_SESSION":
+			if strings.TrimSpace(cmd.SessionID) != "" && h.onSetSession != nil {
+				h.onSetSession(strings.TrimSpace(cmd.SessionID), "navigateur")
+			}
 		case "TEST_KEY":
 			if cmd.Key != "" {
 				go h.engine.SendManualTest(cmd.Key, cmd.Label)
@@ -99,6 +108,9 @@ func (h *LocalHub) handleWS(w http.ResponseWriter, r *http.Request) {
 		case "STATE_FALLBACK":
 			// Only used if browser is online/active and companion Supabase WS is down
 			if cmd.State != nil && !h.engine.GetSnapshot().SupabaseConnected {
+				if cmd.State.SessionID != "" && cmd.State.SessionID != h.engine.GetSessionID() {
+					continue
+				}
 				go h.engine.ProcessRemoteUpdate(cmd.State, nil)
 			}
 		case "PING":
@@ -132,6 +144,10 @@ func (h *LocalHub) Start(port int) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		snap := h.engine.GetSnapshot()
+		sessionLabel := snap.SessionID
+		if sessionLabel == "" {
+			sessionLabel = "(En attente de sélection)"
+		}
 		fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2">
 <title>QuizMaster DMX Companion</title>
@@ -141,20 +157,24 @@ func (h *LocalHub) Start(port int) {
 </head><body>
 <h1>💡 QuizMaster DMX Companion (v%s)</h1>
 <div class="card">
+<p>Session active : <code>%s</code> (%s • %s)</p>
 <p>Supabase Cloud : <span class="%s">%v</span></p>
 <p>Fenêtre Daslight détectée : <code>%s</code></p>
 <p>Fenêtre active actuelle : <code>%s</code></p>
 </div>
 <div class="card"><h3>Derniers événements</h3><ul>`,
-			snap.Version,
+			html.EscapeString(snap.Version),
+			html.EscapeString(sessionLabel),
+			html.EscapeString(snap.SessionDate),
+			html.EscapeString(snap.SessionLocation),
 			map[bool]string{true: "ok", false: "warn"}[snap.SupabaseConnected],
-			map[bool]string{true: "CONNECTÉ ✓", false: "RECONNEXION..."}[snap.SupabaseConnected],
-			snap.DaslightWindow,
-			snap.ActiveWindow,
+			map[bool]string{true: "CONNECTÉ ✓", false: "EN ATTENTE / RECONNEXION..."}[snap.SupabaseConnected],
+			html.EscapeString(snap.DaslightWindow),
+			html.EscapeString(snap.ActiveWindow),
 		)
 		for i := len(snap.Logs) - 1; i >= 0; i-- {
 			l := snap.Logs[i]
-			fmt.Fprintf(w, "<li><code>%s</code> [%s] %s</li>", l.Time, l.Level, l.Message)
+			fmt.Fprintf(w, "<li><code>%s</code> [%s] %s</li>", html.EscapeString(l.Time), html.EscapeString(l.Level), html.EscapeString(l.Message))
 		}
 		fmt.Fprint(w, `</ul></div></body></html>`)
 	})

@@ -9,7 +9,14 @@ import { HistoryModal } from './HistoryModal';
 import { HelpShortcutsModal } from './HelpShortcutsModal';
 import { SqlSetupModal } from './SqlSetupModal';
 import { DmxModal } from './DmxModal';
+import { SessionHubView } from './SessionHubView';
 import { getPlayerDmxColor, getDmxColorMeta } from '../utils/dmx';
+import {
+  buildAppUrl,
+  formatShortDateFr,
+  getTodayDateString,
+  inferLocationFromSessionId,
+} from '../utils/session';
 import { 
   Trophy, 
   ExternalLink, 
@@ -28,18 +35,33 @@ import {
   Volume1,
   Database,
   Users,
-  Lightbulb
+  Lightbulb,
+  Calendar,
+  MapPin,
+  Copy,
+  Check
 } from 'lucide-react';
 
 interface ControlViewProps {
+  sessionId: string;
+  onSelectSession: (sessionId: string) => void;
   initialState?: QuizState;
 }
 
-export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
-  const [state, setState] = useState<QuizState>(() => initialState || syncService.loadState());
+export const ControlView: React.FC<ControlViewProps> = ({
+  sessionId,
+  onSelectSession,
+  initialState,
+}) => {
+  const [state, setState] = useState<QuizState>(
+    () => initialState || syncService.loadState(sessionId)
+  );
   const [isDisplayConnected, setIsDisplayConnected] = useState(false);
   const [isCloudConnected, setIsCloudConnected] = useState(false);
-  const [history, setHistory] = useState<WinnerHistoryItem[]>(() => syncService.loadHistory());
+  const [history, setHistory] = useState<WinnerHistoryItem[]>(() =>
+    syncService.loadHistory(sessionId)
+  );
+  const [copiedSessionLink, setCopiedSessionLink] = useState(false);
 
   // Ref to always have the latest state accessible in listeners without stale closures
   const stateRef = useRef(state);
@@ -52,6 +74,7 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [showDmxModal, setShowDmxModal] = useState(false);
+  const [showSessionsModal, setShowSessionsModal] = useState(false);
 
   // Monitor Display & Supabase connection
   useEffect(() => {
@@ -310,7 +333,10 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
   const recordWinner = (name: string, score: number, players: Player[]) => {
     const now = new Date();
     const newRecord: WinnerHistoryItem = {
-      id: `win-${Date.now()}`,
+      id: `win-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sessionId: state.sessionId || sessionId,
+      sessionDate: state.sessionDate || getTodayDateString(),
+      sessionLocation: state.sessionLocation || inferLocationFromSessionId(sessionId),
       timestamp: now.toISOString(),
       formattedTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       round: state.currentRound,
@@ -382,19 +408,33 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
     syncService.sendAction(action);
   };
 
-  // Open Display in popup or new tab for extended monitor
+  // Open Display in popup or new tab for extended monitor (scoped to this session)
   const openPublicDisplayWindow = () => {
-    const url = `${window.location.origin}${window.location.pathname}?view=display`;
-    window.open(url, 'QuizMasterDisplay', 'width=1280,height=720,menubar=no,toolbar=no,location=no');
+    const url = buildAppUrl({ view: 'display', sessionId });
+    window.open(
+      url,
+      `QuizMasterDisplay_${sessionId}`,
+      'width=1280,height=720,menubar=no,toolbar=no,location=no'
+    );
   };
+
+  const handleCopySessionLink = () => {
+    const url = buildAppUrl({ view: 'control', sessionId });
+    navigator.clipboard.writeText(url);
+    setCopiedSessionLink(true);
+    setTimeout(() => setCopiedSessionLink(false), 2000);
+  };
+
+  const sessionDateLabel = formatShortDateFr(state.sessionDate);
+  const sessionLocationLabel = state.sessionLocation || inferLocationFromSessionId(sessionId);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none">
       {/* TOP HEADER: Dual Screen Status & Supabase Status & Quick Actions */}
       <header className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 sticky top-0 z-40 shadow-xl">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          {/* Logo & Brand */}
-          <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          {/* Logo & Brand + Active Session Badge */}
+          <div className="flex items-center gap-3 flex-wrap">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-purple-600 to-pink-500 flex items-center justify-center shadow-lg shadow-purple-500/20 text-white font-black text-xl">
               Q
             </div>
@@ -410,6 +450,41 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
               <p className="text-xs text-slate-400">
                 Manche #{state.currentRound} • {state.players.length} Joueurs
               </p>
+            </div>
+
+            {/* Active Session Date + Location Switcher */}
+            <div className="flex items-center gap-1.5 bg-slate-950/70 border border-slate-800 rounded-xl p-1 pl-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSessionsModal(true)}
+                className="flex items-center gap-2 text-xs font-bold text-slate-200 hover:text-white transition-colors pr-1.5"
+                title="Changer de session (Date & Lieu)"
+              >
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <Calendar size={13} />
+                  {sessionDateLabel}
+                </span>
+                <span className="text-slate-600">•</span>
+                <span className="inline-flex items-center gap-1 text-pink-300 max-w-[160px] truncate">
+                  <MapPin size={13} />
+                  {sessionLocationLabel}
+                </span>
+                <span className="ml-1 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-purple-300 border border-slate-700">
+                  Changer
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopySessionLink}
+                className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
+                title="Copier le lien direct de cette session"
+              >
+                {copiedSessionLink ? (
+                  <Check size={13} className="text-emerald-400" />
+                ) : (
+                  <Copy size={13} />
+                )}
+              </button>
             </div>
           </div>
 
@@ -991,6 +1066,8 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
       {showHistory && (
         <HistoryModal
           history={history}
+          sessionDate={state.sessionDate}
+          sessionLocation={sessionLocationLabel}
           onClearHistory={() => {
             setHistory([]);
             syncService.saveHistory([]);
@@ -1012,11 +1089,22 @@ export const ControlView: React.FC<ControlViewProps> = ({ initialState }) => {
       <DmxModal
         isOpen={showDmxModal}
         onClose={() => setShowDmxModal(false)}
+        sessionId={sessionId}
         state={state}
         isCloudConnected={isCloudConnected}
         onUpdateDmxConfig={(dmxConfig) => updateStateAndBroadcast({ dmxConfig })}
         onSendAction={(action) => syncService.sendAction(action)}
       />
+
+      {showSessionsModal && (
+        <SessionHubView
+          mode="modal"
+          targetView="control"
+          activeSessionId={sessionId}
+          onSelectSession={onSelectSession}
+          onClose={() => setShowSessionsModal(false)}
+        />
+      )}
     </div>
   );
 };

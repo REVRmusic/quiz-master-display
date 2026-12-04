@@ -1,22 +1,38 @@
 import React from 'react';
 import { WinnerHistoryItem } from '../types';
-import { Trophy, Download, Trash2, X, Clock, Award } from 'lucide-react';
+import { formatShortDateFr, slugifyLocation } from '../utils/session';
+import { Trophy, Download, Trash2, X, Clock, Award, Calendar, MapPin } from 'lucide-react';
 
 interface HistoryModalProps {
   history: WinnerHistoryItem[];
+  sessionDate?: string;
+  sessionLocation?: string;
   onClearHistory: () => void;
   onClose: () => void;
 }
 
 export const HistoryModal: React.FC<HistoryModalProps> = ({
   history,
+  sessionDate,
+  sessionLocation,
   onClearHistory,
   onClose,
 }) => {
   const handleExportCSV = () => {
     if (history.length === 0) return;
-    const headers = ['Date', 'Heure', 'Manche', 'Gagnant', 'Score Gagnant', 'Détail Scores'];
+    const headers = [
+      'Date Session',
+      'Lieu',
+      'Date Gain',
+      'Heure',
+      'Manche',
+      'Gagnant',
+      'Score Gagnant',
+      'Détail Scores',
+    ];
     const rows = history.map((item) => [
+      item.sessionDate || sessionDate || item.timestamp.split('T')[0],
+      `"${(item.sessionLocation || sessionLocation || '').replace(/"/g, '""')}"`,
       item.timestamp.split('T')[0],
       item.formattedTime,
       `Manche ${item.round}`,
@@ -30,10 +46,13 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `palmares_quiz_${new Date().toISOString().slice(0, 10)}.csv`);
+    const datePart = sessionDate || new Date().toISOString().slice(0, 10);
+    const locSlug = sessionLocation ? `_${slugifyLocation(sessionLocation)}` : '';
+    link.setAttribute('download', `palmares_quiz_${datePart}${locSlug}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -46,8 +65,20 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               <Trophy size={22} />
             </div>
             <div>
-              <h3 className="font-bold text-lg text-white">Palmarès & Gagnants du Jour</h3>
-              <p className="text-xs text-slate-400">Historique des manches remportées lors de la prestation</p>
+              <h3 className="font-bold text-lg text-white">Palmarès &amp; Gagnants de la Session</h3>
+              <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                {sessionDate && (
+                  <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                    <Calendar size={12} /> {formatShortDateFr(sessionDate)}
+                  </span>
+                )}
+                {sessionLocation && (
+                  <span className="inline-flex items-center gap-1 text-pink-300 font-semibold">
+                    <MapPin size={12} /> {sessionLocation}
+                  </span>
+                )}
+                <span>• Historique isolé pour cette prestation</span>
+              </div>
             </div>
           </div>
           <button
@@ -64,7 +95,9 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <div className="text-center py-12 text-slate-500">
               <Award size={40} className="mx-auto mb-3 opacity-40" />
               <p className="text-sm font-medium">Aucun gagnant enregistré pour le moment.</p>
-              <p className="text-xs mt-1">Dès qu'un joueur atteint le score cible ou est déclaré vainqueur, il apparaîtra ici.</p>
+              <p className="text-xs mt-1">
+                Dès qu&apos;un joueur atteint le score cible ou est déclaré vainqueur, il apparaîtra ici.
+              </p>
             </div>
           ) : (
             history.map((item) => (
@@ -111,7 +144,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             className="px-4 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-rose-950/40 disabled:opacity-30 disabled:pointer-events-none transition-colors flex items-center gap-1.5"
           >
             <Trash2 size={15} />
-            Effacer l'historique
+            Effacer l&apos;historique
           </button>
 
           <div className="flex items-center gap-2">

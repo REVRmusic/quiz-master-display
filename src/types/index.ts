@@ -42,6 +42,9 @@ export interface DmxConfig {
 }
 
 export interface QuizState {
+  sessionId?: string;
+  sessionDate?: string; // YYYY-MM-DD (local date of the animation)
+  sessionLocation?: string; // Venue / Location name (e.g. "Galerie Balaruc")
   eventTitle: string;
   eventSubtitle?: string;
   nextSessionText: string;
@@ -73,8 +76,23 @@ export interface QuizState {
   dmxConfig?: DmxConfig;
 }
 
+export interface SessionSummary {
+  id: string;
+  sessionDate: string; // YYYY-MM-DD
+  sessionLocation: string;
+  eventTitle: string;
+  eventSubtitle?: string;
+  currentRound: number;
+  playerCount?: number;
+  updatedAt: string; // ISO string
+  isLocalOnly?: boolean;
+}
+
 export interface WinnerHistoryItem {
   id: string;
+  sessionId?: string;
+  sessionDate?: string;
+  sessionLocation?: string;
   timestamp: string; // ISO string
   formattedTime: string;
   round: number;

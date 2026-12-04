@@ -1,12 +1,18 @@
 import { createClient, RealtimeChannel } from '@supabase/supabase-js';
-import { QuizState, SyncAction, WinnerHistoryItem } from '../types';
+import { QuizState, SessionSummary, SyncAction, WinnerHistoryItem } from '../types';
+import {
+  LEGACY_DEFAULT_SESSION_ID,
+  inferDateFromSessionId,
+  inferLocationFromSessionId,
+  normalizeSessionState,
+} from '../utils/session';
 
 export const SUPABASE_URL = 'https://ncaahysqlobecigoaqna.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_6hUUh-63_B0cHYjhSBF-pQ_NEBJaV8m';
 
 export const SESSIONS_TABLE = 'sessions_quiz';
 export const HISTORY_TABLE = 'history_quiz';
-export const DEFAULT_SESSION_ID = 'default';
+export const DEFAULT_SESSION_ID = LEGACY_DEFAULT_SESSION_ID;
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
@@ -20,10 +26,20 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   },
 });
 
+function isMissingColumnError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42703' ||
+    Boolean(error.message && /column .* does not exist/i.test(error.message))
+  );
+}
+
 class SupabaseService {
   private channel: RealtimeChannel | null = null;
   private isConnected: boolean = false;
   private connectionListeners: ((connected: boolean) => void)[] = [];
+  private hasSessionsMetaCols: boolean | null = null;
+  private hasHistorySessionCols: boolean | null = null;
 
   constructor() {
     this.checkConnection();
@@ -44,6 +60,10 @@ class SupabaseService {
     }
   }
 
+  public isSchemaMigrated(): boolean {
+    return this.hasSessionsMetaCols === true && this.hasHistorySessionCols === true;
+  }
+
   public async checkConnection(): Promise<boolean> {
     try {
       const { error } = await supabase
@@ -52,11 +72,14 @@ class SupabaseService {
         .limit(1);
 
       if (error) {
-        // Table may not exist yet or network issue
         this.setConnected(false);
         return false;
       }
       this.setConnected(true);
+      // Reset cached capability flags on explicit recheck so newly run SQL is detected
+      this.hasSessionsMetaCols = null;
+      this.hasHistorySessionCols = null;
+      await Promise.all([this.ensureSessionsMetaCols(), this.ensureHistorySessionCols()]);
       return true;
     } catch {
       this.setConnected(false);
@@ -64,16 +87,117 @@ class SupabaseService {
     }
   }
 
-  /**
-   * Save current quiz state and optional action to Supabase
-   */
-  public async saveSession(state: QuizState, action?: SyncAction): Promise<boolean> {
+  private async ensureSessionsMetaCols(): Promise<boolean> {
+    if (this.hasSessionsMetaCols !== null) return this.hasSessionsMetaCols;
     try {
+      const { error } = await supabase
+        .from(SESSIONS_TABLE)
+        .select('session_date')
+        .limit(1);
+      if (!error) {
+        this.hasSessionsMetaCols = true;
+        return true;
+      }
+      if (isMissingColumnError(error)) {
+        this.hasSessionsMetaCols = false;
+        return false;
+      }
+    } catch {
+      // Network error: keep null so future call retries
+    }
+    return false;
+  }
+
+  private async ensureHistorySessionCols(): Promise<boolean> {
+    if (this.hasHistorySessionCols !== null) return this.hasHistorySessionCols;
+    try {
+      const { error } = await supabase
+        .from(HISTORY_TABLE)
+        .select('session_id')
+        .limit(1);
+      if (!error) {
+        this.hasHistorySessionCols = true;
+        return true;
+      }
+      if (isMissingColumnError(error)) {
+        this.hasHistorySessionCols = false;
+        return false;
+      }
+    } catch {
+      // Network error: keep null so future call retries
+    }
+    return false;
+  }
+
+  /**
+   * List all sessions stored in Supabase without downloading heavy base64 sponsor images.
+   */
+  public async listSessions(): Promise<SessionSummary[]> {
+    try {
+      const { data, error } = await supabase
+        .from(SESSIONS_TABLE)
+        .select(
+          'id,updated_at,sessionDate:state->>sessionDate,sessionLocation:state->>sessionLocation,eventTitle:state->>eventTitle,eventSubtitle:state->>eventSubtitle,currentRound:state->>currentRound'
+        )
+        .order('updated_at', { ascending: false })
+        .limit(200);
+
+      if (error || !data) {
+        if (error) this.setConnected(false);
+        return [];
+      }
+
+      this.setConnected(true);
+      return data.map((row: Record<string, unknown>) => {
+        const id = String(row.id || DEFAULT_SESSION_ID);
+        const updatedAt = String(row.updated_at || new Date().toISOString());
+        const rawDate = typeof row.sessionDate === 'string' ? row.sessionDate.trim() : '';
+        const rawLocation =
+          typeof row.sessionLocation === 'string' ? row.sessionLocation.trim() : '';
+
+        return {
+          id,
+          sessionDate: rawDate || inferDateFromSessionId(id, updatedAt),
+          sessionLocation: rawLocation || inferLocationFromSessionId(id),
+          eventTitle:
+            (typeof row.eventTitle === 'string' && row.eventTitle.trim()) || 'QuizMaster Pro',
+          eventSubtitle:
+            typeof row.eventSubtitle === 'string' && row.eventSubtitle.trim()
+              ? row.eventSubtitle
+              : undefined,
+          currentRound: Number(row.currentRound) || 1,
+          updatedAt,
+          isLocalOnly: false,
+        };
+      });
+    } catch {
+      this.setConnected(false);
+      return [];
+    }
+  }
+
+  /**
+   * Save current quiz state and optional action for a specific session to Supabase.
+   */
+  public async saveSession(
+    sessionId: string,
+    state: QuizState,
+    action?: SyncAction
+  ): Promise<boolean> {
+    try {
+      const normalized = normalizeSessionState(state, sessionId);
+      const hasMetaCols = await this.ensureSessionsMetaCols();
+
       const payload: Record<string, unknown> = {
-        id: DEFAULT_SESSION_ID,
-        state,
+        id: sessionId,
+        state: normalized,
         updated_at: new Date().toISOString(),
       };
+
+      if (hasMetaCols) {
+        payload.session_date = normalized.sessionDate || null;
+        payload.session_location = normalized.sessionLocation || null;
+      }
 
       if (action) {
         payload.last_action = {
@@ -102,9 +226,9 @@ class SupabaseService {
   }
 
   /**
-   * Save an ephemeral action to Supabase without overwriting the session state
+   * Save an ephemeral action to Supabase without overwriting the session state.
    */
-  public async saveAction(action: SyncAction): Promise<boolean> {
+  public async saveAction(sessionId: string, action: SyncAction): Promise<boolean> {
     try {
       const payload: Record<string, unknown> = {
         last_action: {
@@ -117,7 +241,7 @@ class SupabaseService {
       const { error } = await supabase
         .from(SESSIONS_TABLE)
         .update(payload)
-        .eq('id', DEFAULT_SESSION_ID);
+        .eq('id', sessionId);
 
       if (error) {
         console.warn('[Supabase] Error saving action to', SESSIONS_TABLE, error.message);
@@ -132,23 +256,27 @@ class SupabaseService {
   }
 
   /**
-   * Fetch current session from Supabase
+   * Fetch a specific session from Supabase.
    */
-  public async loadSession(): Promise<{ state: QuizState | null; lastAction: SyncAction | null }> {
+  public async loadSession(
+    sessionId: string
+  ): Promise<{ state: QuizState | null; lastAction: SyncAction | null }> {
     try {
       const { data, error } = await supabase
         .from(SESSIONS_TABLE)
         .select('state, last_action')
-        .eq('id', DEFAULT_SESSION_ID)
+        .eq('id', sessionId)
         .maybeSingle();
 
       if (error || !data) {
+        if (error) this.setConnected(false);
         return { state: null, lastAction: null };
       }
 
       this.setConnected(true);
+      const rawState = (data.state as QuizState) || null;
       return {
-        state: (data.state as QuizState) || null,
+        state: rawState ? normalizeSessionState(rawState, sessionId) : null,
         lastAction: (data.last_action as SyncAction) || null,
       };
     } catch {
@@ -157,30 +285,52 @@ class SupabaseService {
   }
 
   /**
-   * Realtime subscription for cross-device synchronization (e.g. phone controller -> TV display)
+   * Delete a session and its associated winner history from Supabase.
+   */
+  public async deleteSession(sessionId: string): Promise<boolean> {
+    try {
+      await this.clearHistory(sessionId);
+      const { error } = await supabase
+        .from(SESSIONS_TABLE)
+        .delete()
+        .eq('id', sessionId);
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Realtime subscription for cross-device synchronization scoped to a specific session ID.
    */
   public subscribeToSession(
+    sessionId: string,
     onRemoteUpdate: (state: QuizState, action?: SyncAction) => void
   ): () => void {
     try {
       if (this.channel) {
         this.channel.unsubscribe();
+        this.channel = null;
       }
 
+      const channelName = `room_${SESSIONS_TABLE}_${sessionId}`;
       this.channel = supabase
-        .channel(`room_${SESSIONS_TABLE}`)
+        .channel(channelName)
         .on(
           'postgres_changes',
           {
             event: '*',
             schema: 'public',
             table: SESSIONS_TABLE,
-            filter: `id=eq.${DEFAULT_SESSION_ID}`,
+            filter: `id=eq.${sessionId}`,
           },
           (payload) => {
             const newRecord = payload.new as { state?: QuizState; last_action?: SyncAction };
             if (newRecord?.state) {
-              onRemoteUpdate(newRecord.state, newRecord.last_action);
+              onRemoteUpdate(
+                normalizeSessionState(newRecord.state, sessionId),
+                newRecord.last_action
+              );
             }
           }
         )
@@ -204,12 +354,21 @@ class SupabaseService {
   }
 
   /**
-   * History methods
+   * History methods (isolated per sessionId, resilient before and after SQL migration).
    */
-  public async saveHistoryItem(item: WinnerHistoryItem): Promise<boolean> {
+  private formatHistoryDbId(sessionId: string, rawId: string): string {
+    if (rawId.includes('::')) return rawId;
+    if (sessionId === DEFAULT_SESSION_ID) return rawId;
+    return `${sessionId}::${rawId}`;
+  }
+
+  public async saveHistoryItem(sessionId: string, item: WinnerHistoryItem): Promise<boolean> {
     try {
-      const { error } = await supabase.from(HISTORY_TABLE).insert({
-        id: item.id,
+      const hasCols = await this.ensureHistorySessionCols();
+      const dbId = this.formatHistoryDbId(sessionId, item.id);
+
+      const row: Record<string, unknown> = {
+        id: dbId,
         timestamp: item.timestamp,
         formatted_time: item.formattedTime,
         round: item.round,
@@ -217,24 +376,54 @@ class SupabaseService {
         winning_score: item.winningScore,
         event_title: item.eventTitle,
         players_summary: item.playersSummary,
-      });
+      };
+
+      if (hasCols) {
+        row.session_id = sessionId;
+        row.session_date = item.sessionDate || null;
+        row.session_location = item.sessionLocation || null;
+      }
+
+      const { error } = await supabase
+        .from(HISTORY_TABLE)
+        .upsert(row, { onConflict: 'id' });
       return !error;
     } catch {
       return false;
     }
   }
 
-  public async loadHistory(): Promise<WinnerHistoryItem[]> {
+  public async loadHistory(sessionId: string): Promise<WinnerHistoryItem[]> {
     try {
-      const { data, error } = await supabase
+      const hasCols = await this.ensureHistorySessionCols();
+      let query = supabase
         .from(HISTORY_TABLE)
         .select('*')
         .order('timestamp', { ascending: false });
 
+      if (hasCols) {
+        if (sessionId === DEFAULT_SESSION_ID) {
+          query = query.or(`session_id.eq.${DEFAULT_SESSION_ID},session_id.is.null`);
+        } else {
+          query = query.eq('session_id', sessionId);
+        }
+      } else {
+        if (sessionId === DEFAULT_SESSION_ID) {
+          query = query.or(`id.like.win-%,id.like.${DEFAULT_SESSION_ID}::%`);
+        } else {
+          query = query.like('id', `${sessionId}::%`);
+        }
+      }
+
+      const { data, error } = await query;
+
       if (error || !data) return [];
 
-      return data.map((row: any) => ({
-        id: row.id,
+      return data.map((row: Record<string, any>) => ({
+        id: String(row.id),
+        sessionId: row.session_id || sessionId,
+        sessionDate: row.session_date || undefined,
+        sessionLocation: row.session_location || undefined,
         timestamp: row.timestamp,
         formattedTime: row.formatted_time,
         round: row.round,
@@ -248,23 +437,37 @@ class SupabaseService {
     }
   }
 
-  public async clearHistory(): Promise<boolean> {
+  public async clearHistory(sessionId: string): Promise<boolean> {
     try {
-      const { error } = await supabase
-        .from(HISTORY_TABLE)
-        .delete()
-        .neq('id', '');
+      const hasCols = await this.ensureHistorySessionCols();
+      let query = supabase.from(HISTORY_TABLE).delete();
+
+      if (hasCols) {
+        if (sessionId === DEFAULT_SESSION_ID) {
+          query = query.or(`session_id.eq.${DEFAULT_SESSION_ID},session_id.is.null`);
+        } else {
+          query = query.eq('session_id', sessionId);
+        }
+      } else {
+        if (sessionId === DEFAULT_SESSION_ID) {
+          query = query.or(`id.like.win-%,id.like.${DEFAULT_SESSION_ID}::%`);
+        } else {
+          query = query.like('id', `${sessionId}::%`);
+        }
+      }
+
+      const { error } = await query;
       return !error;
     } catch {
       return false;
     }
   }
 
-  public subscribeToHistory(onHistoryChange: () => void): () => void {
+  public subscribeToHistory(sessionId: string, onHistoryChange: () => void): () => void {
     let historyChannel: RealtimeChannel | null = null;
     try {
       historyChannel = supabase
-        .channel(`room_${HISTORY_TABLE}`)
+        .channel(`room_${HISTORY_TABLE}_${sessionId}`)
         .on(
           'postgres_changes',
           {
@@ -272,7 +475,24 @@ class SupabaseService {
             schema: 'public',
             table: HISTORY_TABLE,
           },
-          () => {
+          (payload) => {
+            const hasNew = payload.new && Object.keys(payload.new).length > 0;
+            const record = (hasNew ? payload.new : payload.old) as
+              | Record<string, unknown>
+              | undefined;
+            if (record) {
+              const recSessionId = typeof record.session_id === 'string' ? record.session_id : null;
+              if (recSessionId && recSessionId !== sessionId) {
+                return;
+              }
+              const recId = typeof record.id === 'string' ? record.id : '';
+              if (recId.includes('::')) {
+                const prefix = recId.split('::')[0];
+                if (prefix !== sessionId) return;
+              } else if (recId.startsWith('win-') && sessionId !== DEFAULT_SESSION_ID) {
+                return;
+              }
+            }
             onHistoryChange();
           }
         )

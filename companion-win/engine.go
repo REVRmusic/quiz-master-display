@@ -12,6 +12,7 @@ const AppVersion = "1.0.0"
 
 type DmxEngine struct {
 	mu                sync.Mutex
+	sessionID         string
 	currentState      *QuizState
 	lastPlayerColors  map[int]string
 	lastPlayerNames   map[int]string
@@ -32,6 +33,46 @@ func NewDmxEngine(onStatusChange func(StatusSnapshot)) *DmxEngine {
 		logs:             make([]LogEntry, 0, 50),
 		onStatusChange:   onStatusChange,
 	}
+}
+
+func (e *DmxEngine) GetSessionID() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessionID
+}
+
+// SetSessionID binds the engine to a specific session ID and resets cached light states
+// so the next remote update initializes all PAR LEDs cleanly for that location/date.
+func (e *DmxEngine) SetSessionID(sessionID string, source string) bool {
+	trimmed := strings.TrimSpace(sessionID)
+	if trimmed == "" {
+		return false
+	}
+
+	e.mu.Lock()
+	if e.sessionID == trimmed {
+		e.mu.Unlock()
+		return false
+	}
+	e.sessionID = trimmed
+	e.currentState = nil
+	e.lastPlayerColors = make(map[int]string)
+	e.lastPlayerNames = make(map[int]string)
+	e.lastDisplayMode = ""
+	e.lastActionTime = 0
+	e.hasInitialized = false
+	if source != "" {
+		e.addLogLocked("info", fmt.Sprintf("Session DMX sélectionnée (%s) : %s", source, trimmed))
+	} else {
+		e.addLogLocked("info", fmt.Sprintf("Session DMX sélectionnée : %s", trimmed))
+	}
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+
+	if e.onStatusChange != nil {
+		e.onStatusChange(snap)
+	}
+	return true
 }
 
 func DefaultDmxConfig() DmxConfig {
@@ -197,12 +238,24 @@ func (e *DmxEngine) snapshotLocked() StatusSnapshot {
 	copy(logsCopy, e.logs)
 
 	dmxEnabled := true
-	if e.currentState != nil && e.currentState.DmxConfig != nil {
-		dmxEnabled = e.currentState.DmxConfig.Enabled
+	sessionDate := ""
+	sessionLocation := ""
+	eventTitle := ""
+	if e.currentState != nil {
+		sessionDate = e.currentState.SessionDate
+		sessionLocation = e.currentState.SessionLocation
+		eventTitle = e.currentState.EventTitle
+		if e.currentState.DmxConfig != nil {
+			dmxEnabled = e.currentState.DmxConfig.Enabled
+		}
 	}
 
 	return StatusSnapshot{
 		SupabaseConnected: e.supabaseConnected,
+		SessionID:         e.sessionID,
+		SessionDate:       sessionDate,
+		SessionLocation:   sessionLocation,
+		EventTitle:        eventTitle,
 		DaslightWindow:    daslightTitle,
 		SunliteWindow:     daslightTitle,
 		ActiveWindow:      activeTitle,

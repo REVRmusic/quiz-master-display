@@ -150,3 +150,44 @@ func TestLegacyConfigAutoMigration(t *testing.T) {
 		t.Fatalf("expected P4 auto-migrated to G/V/F/H, got %+v", cfg.PlayerMappings[3])
 	}
 }
+
+func TestSessionSwitchingResetsState(t *testing.T) {
+	eng := NewDmxEngine(nil)
+	if !eng.SetSessionID("2026-12-04-balaruc", "test") {
+		t.Fatalf("expected initial SetSessionID to return true")
+	}
+	if eng.SetSessionID("2026-12-04-balaruc", "test") {
+		t.Fatalf("expected duplicate SetSessionID to return false")
+	}
+
+	p1 := "p1"
+	state := &QuizState{
+		SessionID:         "2026-12-04-balaruc",
+		SessionDate:       "2026-12-04",
+		SessionLocation:   "Galerie Balaruc",
+		EventTitle:        "Quiz Balaruc",
+		WinScore:          3,
+		DisplayMode:       "scoreboard",
+		AnsweringPlayerId: &p1,
+		Players: []Player{
+			{ID: "p1", Name: "Alice", Score: 3, Status: "winner"},
+		},
+	}
+	eng.ProcessRemoteUpdate(state, nil)
+	snap := eng.GetSnapshot()
+	if snap.SessionID != "2026-12-04-balaruc" || snap.PlayerColors[0] != "yellow" {
+		t.Fatalf("expected balaruc session yellow, got %+v", snap)
+	}
+
+	// Switch to simultaneous session at another location
+	if !eng.SetSessionID("2026-12-04-lattes", "test") {
+		t.Fatalf("expected switch to lattes to return true")
+	}
+	snap = eng.GetSnapshot()
+	if snap.SessionID != "2026-12-04-lattes" {
+		t.Fatalf("expected lattes session ID, got %q", snap.SessionID)
+	}
+	if len(snap.PlayerColors) != 0 {
+		t.Fatalf("expected player colors reset after session switch, got %+v", snap.PlayerColors)
+	}
+}

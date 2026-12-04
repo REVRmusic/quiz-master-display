@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { DmxConfig, QuizState, SyncAction } from '../types';
 import { DEFAULT_DMX_CONFIG } from '../constants/defaultData';
 import { getPlayerDmxColor, getDmxColorMeta, resolveDmxConfig } from '../utils/dmx';
+import { buildAppUrl, formatShortDateFr, inferLocationFromSessionId } from '../utils/session';
 import {
   Lightbulb,
   Download,
@@ -18,6 +19,10 @@ import {
   Terminal,
   Shield,
   ExternalLink,
+  Copy,
+  Check,
+  Calendar,
+  MapPin,
 } from 'lucide-react';
 
 interface CompanionLog {
@@ -28,6 +33,7 @@ interface CompanionLog {
 
 interface CompanionStatus {
   supabaseConnected: boolean;
+  sessionId?: string;
   daslightWindow?: string;
   sunliteWindow?: string;
   activeWindow: string;
@@ -38,6 +44,7 @@ interface CompanionStatus {
 }
 
 interface DmxPanelProps {
+  sessionId: string;
   state: QuizState;
   isCloudConnected: boolean;
   onUpdateDmxConfig: (cfg: DmxConfig) => void;
@@ -46,6 +53,7 @@ interface DmxPanelProps {
 }
 
 export const DmxPanel: React.FC<DmxPanelProps> = ({
+  sessionId,
   state,
   isCloudConnected,
   onUpdateDmxConfig,
@@ -56,7 +64,10 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
   const [companionConnected, setCompanionConnected] = useState(false);
   const [companionStatus, setCompanionStatus] = useState<CompanionStatus | null>(null);
   const [countdownInfo, setCountdownInfo] = useState<{ key: string; label: string; sec: number } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const dmx = resolveDmxConfig(state.dmxConfig);
 
   // Connect to local Windows Companion App WebSocket (ws://127.0.0.1:8765/ws) if running on this PC
@@ -73,6 +84,7 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
         ws.onopen = () => {
           if (!isMounted) return;
           setCompanionConnected(true);
+          ws.send(JSON.stringify({ type: 'SET_SESSION', sessionId: sessionIdRef.current }));
         };
 
         ws.onmessage = (event) => {
@@ -113,6 +125,13 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
     };
   }, []);
 
+  // Keep local companion synchronized with active sessionId whenever it changes
+  useEffect(() => {
+    if (companionConnected && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'SET_SESSION', sessionId }));
+    }
+  }, [sessionId, companionConnected]);
+
   // If browser is online and local companion Supabase WS is down, forward fallback state
   useEffect(() => {
     if (
@@ -124,6 +143,24 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
       wsRef.current.send(JSON.stringify({ type: 'STATE_FALLBACK', state }));
     }
   }, [state, companionConnected, companionStatus?.supabaseConnected]);
+
+  const handleDownloadSessionConfig = () => {
+    const blob = new Blob([`${sessionId}\n`], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'quizmaster-session.txt');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyCliCommand = () => {
+    navigator.clipboard.writeText(`QuizMaster-DMX-Companion.exe --session ${sessionId}`);
+    setCopiedCmd(true);
+    setTimeout(() => setCopiedCmd(false), 2000);
+  };
 
   // Trigger test key (via local WS if present for 0ms, otherwise via Supabase action)
   const triggerTestKey = (key: string, label: string) => {
@@ -280,6 +317,26 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
                 )}
               </span>
             )}
+
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-purple-700/50 bg-purple-950/40 text-purple-200 font-semibold">
+              <Calendar size={12} className="text-emerald-300" />
+              {formatShortDateFr(state.sessionDate)}
+              <span>•</span>
+              <MapPin size={12} className="text-pink-300" />
+              {state.sessionLocation || inferLocationFromSessionId(sessionId)}
+            </span>
+
+            {companionConnected && companionStatus?.sessionId && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
+                  companionStatus.sessionId === sessionId
+                    ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-300'
+                    : 'bg-amber-950/40 border-amber-700/50 text-amber-300'
+                }`}
+              >
+                Session Companion : {companionStatus.sessionId}
+              </span>
+            )}
           </div>
         </div>
 
@@ -306,7 +363,7 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
             </a>
             {!isStandalonePage && (
               <a
-                href="?view=dmx"
+                href={buildAppUrl({ view: 'dmx', sessionId })}
                 target="_blank"
                 rel="noreferrer"
                 className="w-full py-1.5 px-3 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
@@ -315,6 +372,26 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
                 <span>Ouvrir la page dédiée PC Lumières</span>
               </a>
             )}
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={handleDownloadSessionConfig}
+                className="py-1.5 px-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/70 text-slate-300 text-[10px] font-semibold flex items-center justify-center gap-1 transition-colors"
+                title="Placer ce fichier à côté du .exe pour lier automatiquement le PC Lumières à cette session"
+              >
+                <Download size={11} />
+                <span>Config session (.txt)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyCliCommand}
+                className="py-1.5 px-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/70 text-slate-300 text-[10px] font-semibold flex items-center justify-center gap-1 transition-colors"
+                title={`Copier la commande : QuizMaster-DMX-Companion.exe --session ${sessionId}`}
+              >
+                {copiedCmd ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                <span>{copiedCmd ? 'Copié ✓' : 'Cmd --session'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -789,10 +866,10 @@ export const DmxPanel: React.FC<DmxPanelProps> = ({
               <li>
                 <strong>PC 2 (PC Lumières Windows dédié) :</strong>
                 <ol className="list-decimal list-inside pl-5 mt-1 space-y-1 text-slate-400">
-                  <li>Branchez l'interface DMX USB et lancez <strong>Daslight Virtual Controller 3</strong>.</li>
-                  <li>Ouvrez cette page (<code>?view=dmx</code>) dans votre navigateur pour suivre le moniteur (facultatif mais pratique).</li>
-                  <li>Lancez <strong>QuizMaster-DMX-Companion.exe</strong>.</li>
-                  <li><strong>Cliquez sur la fenêtre Daslight Virtual Controller 3</strong> pour qu'elle reste active au premier plan.</li>
+                  <li>Branchez l&apos;interface DMX USB et lancez <strong>Daslight Virtual Controller 3</strong>.</li>
+                  <li>Ouvrez cette page (<code>?view=dmx&amp;session={sessionId}</code>) dans votre navigateur pour lier automatiquement le Companion à cette session.</li>
+                  <li>Lancez <strong>QuizMaster-DMX-Companion.exe</strong> (ou sélectionnez la session dans la console / avec <code>quizmaster-session.txt</code>).</li>
+                  <li><strong>Cliquez sur la fenêtre Daslight Virtual Controller 3</strong> pour qu&apos;elle reste active au premier plan.</li>
                 </ol>
               </li>
             </ul>

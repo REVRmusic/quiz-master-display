@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Database, Check, Copy, X, ExternalLink, ShieldCheck } from 'lucide-react';
-import { SESSIONS_TABLE, HISTORY_TABLE } from '../services/supabase';
+import { SESSIONS_TABLE, HISTORY_TABLE, supabaseService } from '../services/supabase';
 
 interface SqlSetupModalProps {
   isOpen: boolean;
@@ -17,21 +17,30 @@ export const SqlSetupModal: React.FC<SqlSetupModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isSchemaMigrated = supabaseService.isSchemaMigrated();
+
   const sqlScript = `-- ==============================================================================
--- Tables avec suffixes pour QuizMaster Pro
+-- Tables avec suffixes pour QuizMaster Pro (Multi-Sessions par Date & Lieu)
 -- Suffixe: _quiz (Tables: ${SESSIONS_TABLE}, ${HISTORY_TABLE})
 -- ==============================================================================
 
 -- 1. Table de synchronisation des sessions en direct
 CREATE TABLE IF NOT EXISTS public.${SESSIONS_TABLE} (
     id TEXT PRIMARY KEY DEFAULT 'default',
+    session_date TEXT,
+    session_location TEXT,
     state JSONB NOT NULL,
     last_action JSONB,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+ALTER TABLE public.${SESSIONS_TABLE}
+    ADD COLUMN IF NOT EXISTS session_date TEXT,
+    ADD COLUMN IF NOT EXISTS session_location TEXT;
+
 -- Index pour requêtes rapides
 CREATE INDEX IF NOT EXISTS idx_${SESSIONS_TABLE}_updated_at ON public.${SESSIONS_TABLE}(updated_at);
+CREATE INDEX IF NOT EXISTS idx_${SESSIONS_TABLE}_session_date ON public.${SESSIONS_TABLE}(session_date);
 
 -- Activer Row Level Security (RLS)
 ALTER TABLE public.${SESSIONS_TABLE} ENABLE ROW LEVEL SECURITY;
@@ -44,9 +53,12 @@ FOR ALL
 USING (true) 
 WITH CHECK (true);
 
--- 2. Table d'historique des vainqueurs
+-- 2. Table d'historique des vainqueurs (isolé par session)
 CREATE TABLE IF NOT EXISTS public.${HISTORY_TABLE} (
     id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT 'default',
+    session_date TEXT,
+    session_location TEXT,
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     formatted_time TEXT NOT NULL,
     round INTEGER NOT NULL DEFAULT 1,
@@ -57,8 +69,20 @@ CREATE TABLE IF NOT EXISTS public.${HISTORY_TABLE} (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
--- Index sur date
+ALTER TABLE public.${HISTORY_TABLE}
+    ADD COLUMN IF NOT EXISTS session_id TEXT NOT NULL DEFAULT 'default',
+    ADD COLUMN IF NOT EXISTS session_date TEXT,
+    ADD COLUMN IF NOT EXISTS session_location TEXT;
+
+-- Index sur date et session
 CREATE INDEX IF NOT EXISTS idx_${HISTORY_TABLE}_created_at ON public.${HISTORY_TABLE}(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_${HISTORY_TABLE}_session_id ON public.${HISTORY_TABLE}(session_id);
+CREATE INDEX IF NOT EXISTS idx_${HISTORY_TABLE}_session_date ON public.${HISTORY_TABLE}(session_date);
+
+-- Rattrapage éventuel de lignes préfixées avant migration
+UPDATE public.${HISTORY_TABLE}
+SET session_id = split_part(id, '::', 1)
+WHERE id LIKE '%::%' AND (session_id IS NULL OR session_id = 'default');
 
 -- Activer RLS pour l'historique
 ALTER TABLE public.${HISTORY_TABLE} ENABLE ROW LEVEL SECURITY;
@@ -175,7 +199,11 @@ END $$;
         {/* Footer */}
         <div className="p-4 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between">
           <span className="text-xs text-slate-400">
-            {isCloudConnected ? '🟢 Synchronisation multi-appareils opérationnelle' : '🟡 En attente de création des tables'}
+            {isCloudConnected
+              ? isSchemaMigrated
+                ? '🟢 Synchronisation multi-sessions & colonnes SQL indexées actives'
+                : '🟢 Multi-sessions actif (optionnel : exécutez le SQL ci-dessus pour indexer date/lieu en base)'
+              : '🟡 En attente de création des tables'}
           </span>
           <button
             type="button"

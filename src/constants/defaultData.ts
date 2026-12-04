@@ -72,3 +72,40 @@ export const INITIAL_QUIZ_STATE: QuizState = {
   lastUpdated: 0,
   dmxConfig: DEFAULT_DMX_CONFIG,
 };
+
+export function createInitialSessionState(params: {
+  sessionId: string;
+  sessionDate: string;
+  sessionLocation: string;
+  eventTitle?: string;
+  templateState?: QuizState | null;
+}): QuizState {
+  const base = params.templateState || INITIAL_QUIZ_STATE;
+  const playerCount = base.players?.length || 4;
+  const freshPlayers = Array.from({ length: playerCount }, (_, idx) => ({
+    id: `p${idx + 1}`,
+    name: `Joueur ${idx + 1}`,
+    score: 0,
+    status: 'active' as const,
+    colorIndex: idx,
+  }));
+
+  const trimmedTitle = params.eventTitle?.trim();
+
+  return {
+    ...INITIAL_QUIZ_STATE,
+    ...base,
+    sessionId: params.sessionId,
+    sessionDate: params.sessionDate,
+    sessionLocation: params.sessionLocation.trim(),
+    eventTitle: trimmedTitle || base.eventTitle || INITIAL_QUIZ_STATE.eventTitle,
+    players: freshPlayers,
+    displayMode: 'scoreboard',
+    timerRunning: false,
+    timerRemaining: base.timerDuration || INITIAL_QUIZ_STATE.timerDuration,
+    currentRound: 1,
+    winnerPlayerId: null,
+    answeringPlayerId: null,
+    lastUpdated: Date.now(),
+  };
+}

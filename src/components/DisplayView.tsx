@@ -5,19 +5,29 @@ import { THEMES } from '../constants/themes';
 import { SponsorDisplay } from './SponsorDisplay';
 import { soundEffects } from '../services/audio';
 import { syncService } from '../services/sync';
-import { Maximize2, Minimize2, Trophy, Clock, Sparkles } from 'lucide-react';
+import { Maximize2, Minimize2, Trophy, Clock, Sparkles, ArrowLeftRight } from 'lucide-react';
 
 interface DisplayViewProps {
+  sessionId: string;
+  onSwitchSession?: () => void;
   initialState?: QuizState;
 }
 
-export const DisplayView: React.FC<DisplayViewProps> = ({ initialState }) => {
-  const [state, setState] = useState<QuizState>(() => initialState || syncService.loadState());
+export const DisplayView: React.FC<DisplayViewProps> = ({
+  sessionId,
+  onSwitchSession,
+  initialState,
+}) => {
+  const [state, setState] = useState<QuizState>(
+    () => initialState || syncService.loadState(sessionId)
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [animatedPlayerId, setAnimatedPlayerId] = useState<string | null>(null);
   const prevScoresRef = useRef<Record<string, number>>({});
   const controlsTimeoutRef = useRef<number | null>(null);
+  const soundEnabledRef = useRef(state.soundEnabled);
+  soundEnabledRef.current = state.soundEnabled;
 
   const theme = THEMES[state.theme] || THEMES.purple;
 
@@ -45,11 +55,11 @@ export const DisplayView: React.FC<DisplayViewProps> = ({ initialState }) => {
       if (action.type === 'TRIGGER_CONFETTI') {
         launchConfetti(action.payload?.intensity || 'massive');
       } else if (action.type === 'PLAYER_BUZZ') {
-        if (state.soundEnabled) {
+        if (soundEnabledRef.current) {
           soundEffects.playBuzz();
         }
       } else if (action.type === 'PLAY_SOUND') {
-        if (state.soundEnabled) {
+        if (soundEnabledRef.current) {
           switch (action.payload.sound) {
             case 'correct':
               soundEffects.playCorrect();
@@ -78,7 +88,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({ initialState }) => {
       unsubState();
       unsubAction();
     };
-  }, [state.soundEnabled]);
+  }, [sessionId]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -146,16 +156,32 @@ export const DisplayView: React.FC<DisplayViewProps> = ({ initialState }) => {
       style={{ backgroundColor: theme.bgColor }}
       className={`min-h-screen w-screen h-screen overflow-hidden flex flex-col justify-between p-6 sm:p-8 md:p-10 text-white select-none relative bg-gradient-to-b ${theme.bgGradient} transition-colors duration-500`}
     >
-      {/* Discreet Fullscreen button */}
-      <button
-        onClick={toggleFullscreen}
-        aria-label="Plein écran"
-        className={`fixed top-4 right-4 z-50 p-2.5 rounded-xl bg-black/40 hover:bg-black/60 backdrop-blur-md text-white/70 hover:text-white transition-all duration-300 ${
+      {/* Discreet Fullscreen & Session Switch buttons */}
+      <div
+        className={`fixed top-4 right-4 z-50 flex items-center gap-2 transition-all duration-300 ${
           showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        {isFullscreen ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
-      </button>
+        {onSwitchSession && (
+          <button
+            type="button"
+            onClick={onSwitchSession}
+            aria-label="Changer de session"
+            className="px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 backdrop-blur-md text-white/80 hover:text-white text-xs font-bold flex items-center gap-1.5 transition-all"
+          >
+            <ArrowLeftRight size={15} />
+            <span>{state.sessionLocation || sessionId}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          aria-label="Plein écran"
+          className="p-2.5 rounded-xl bg-black/40 hover:bg-black/60 backdrop-blur-md text-white/70 hover:text-white transition-all"
+        >
+          {isFullscreen ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+        </button>
+      </div>
 
       {/* TOP HEADER: Event Title & Subtitle & Optional Timer */}
       <header className="w-full text-center py-2 flex flex-col items-center justify-center relative">

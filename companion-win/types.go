@@ -30,6 +30,9 @@ type DmxConfig struct {
 }
 
 type QuizState struct {
+	SessionID         string     `json:"sessionId,omitempty"`
+	SessionDate       string     `json:"sessionDate,omitempty"`
+	SessionLocation   string     `json:"sessionLocation,omitempty"`
 	EventTitle        string     `json:"eventTitle"`
 	Players           []Player   `json:"players"`
 	WinScore          int        `json:"winScore"`
@@ -38,6 +41,14 @@ type QuizState struct {
 	AnsweringPlayerId *string    `json:"answeringPlayerId"` // Player who buzzed first and has the floor
 	LastUpdated       int64      `json:"lastUpdated"`
 	DmxConfig         *DmxConfig `json:"dmxConfig"`
+}
+
+type SessionSummary struct {
+	ID              string `json:"id"`
+	SessionDate     string `json:"sessionDate"`
+	SessionLocation string `json:"sessionLocation"`
+	EventTitle      string `json:"eventTitle"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 type SyncAction struct {
@@ -59,6 +70,10 @@ type LogEntry struct {
 
 type StatusSnapshot struct {
 	SupabaseConnected bool              `json:"supabaseConnected"`
+	SessionID         string            `json:"sessionId"`
+	SessionDate       string            `json:"sessionDate"`
+	SessionLocation   string            `json:"sessionLocation"`
+	EventTitle        string            `json:"eventTitle"`
 	DaslightWindow    string            `json:"daslightWindow"`
 	SunliteWindow     string            `json:"sunliteWindow"` // backward compat
 	ActiveWindow      string            `json:"activeWindow"`

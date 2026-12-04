@@ -1,8 +1,9 @@
 import React from 'react';
 import { QuizState, ThemeKey } from '../types';
 import { THEMES } from '../constants/themes';
-import { Settings, X, Palette, Volume2, Users, Target, Type, RotateCcw } from 'lucide-react';
+import { Settings, X, Palette, Volume2, Users, Target, Type, RotateCcw, Calendar, MapPin } from 'lucide-react';
 import { INITIAL_QUIZ_STATE } from '../constants/defaultData';
+import { getTodayDateString } from '../utils/session';
 
 interface SettingsModalProps {
   state: QuizState;
@@ -37,7 +38,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleResetDefaults = () => {
     if (confirm('Voulez-vous réinitialiser tous les paramètres aux valeurs d\'origine ?')) {
-      onUpdateState(INITIAL_QUIZ_STATE);
+      onUpdateState({
+        ...INITIAL_QUIZ_STATE,
+        sessionId: state.sessionId,
+        sessionDate: state.sessionDate,
+        sessionLocation: state.sessionLocation,
+      });
     }
   };
 
@@ -65,6 +71,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* SECTION 0: SESSION DATE & LOCATION */}
+          <div className="space-y-4 pb-4 border-b border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                <Calendar size={16} /> Rattachement Date &amp; Lieu de la Session
+              </h4>
+              {state.sessionId && (
+                <span className="text-[11px] font-mono text-slate-400 bg-slate-800/80 px-2.5 py-0.5 rounded-lg border border-slate-700">
+                  ID : {state.sessionId}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <Calendar size={13} className="text-emerald-400" /> Date de la prestation
+                </label>
+                <input
+                  type="date"
+                  value={state.sessionDate || getTodayDateString()}
+                  onChange={(e) => onUpdateState({ sessionDate: e.target.value })}
+                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-purple-500 text-sm font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+                  <MapPin size={13} className="text-pink-400" /> Lieu / Emplacement
+                </label>
+                <input
+                  type="text"
+                  value={state.sessionLocation || ''}
+                  onChange={(e) => onUpdateState({ sessionLocation: e.target.value })}
+                  placeholder="Ex: Galerie Balaruc, Leclerc Lattes..."
+                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500 text-sm font-semibold"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* SECTION 1: TEXTS & TITLES */}
           <div className="space-y-4">
             <h4 className="text-xs font-bold uppercase tracking-wider text-purple-400 flex items-center gap-2">

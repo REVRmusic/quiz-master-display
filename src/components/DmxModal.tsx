@@ -6,6 +6,7 @@ import { Lightbulb, X } from 'lucide-react';
 interface DmxModalProps {
   isOpen: boolean;
   onClose: () => void;
+  sessionId: string;
   state: QuizState;
   isCloudConnected: boolean;
   onUpdateDmxConfig: (cfg: DmxConfig) => void;
@@ -15,6 +16,7 @@ interface DmxModalProps {
 export const DmxModal: React.FC<DmxModalProps> = ({
   isOpen,
   onClose,
+  sessionId,
   state,
   isCloudConnected,
   onUpdateDmxConfig,
@@ -49,6 +51,7 @@ export const DmxModal: React.FC<DmxModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6">
           <DmxPanel
+            sessionId={sessionId}
             state={state}
             isCloudConnected={isCloudConnected}
             onUpdateDmxConfig={onUpdateDmxConfig}
